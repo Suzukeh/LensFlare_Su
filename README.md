@@ -3,9 +3,11 @@
 AviUtl2 向けの光学レンズフレア効果スクリプトです。  
 映像へ直接掛けられるアニメーション効果（フィルタオブジェクト対応）と、タイムラインに単体配置できるカスタムオブジェクトの 2 種類を同梱しています。
 
-<img src="https://raw.githubusercontent.com/Suzukeh/LensFlare_Su/refs/heads/main/docs/presets.png" width="760" alt="プリセット比較">
+<img src="https://raw.githubusercontent.com/Suzukeh/LensFlare_Su/refs/heads/main/docs/demo.gif" width="760" alt="動作デモ（光源移動・レンズ汚れ・別レイヤー遮蔽連動）">
 
-> 作例は AviUtl2（v2.1.24）実機での描画出力です。
+> 作例・デモはすべて AviUtl2（v2.1.24）実機での描画出力です。
+
+<img src="https://raw.githubusercontent.com/Suzukeh/LensFlare_Su/refs/heads/main/docs/presets.png" width="760" alt="プリセット比較">
 
 ## AI利用について
 
@@ -52,6 +54,11 @@ AviUtl2 向けの光学レンズフレア効果スクリプトです。
 | レンズ汚れ・遮蔽 | レンズ汚れ、汚れの細かさ、遮蔽連動（`.anm2`: なし / 元画像の暗部 / 別レイヤー）、遮蔽レイヤー、遮蔽しきい値、遮蔽の滑らかさ |
 | 高輝度自動連動 | 高輝度連動、抽出しきい値、自動ゴースト、自動ストリーク（`.anm2` のみ） |
 | 詳細 / サイズ | ハイライト抑制、画面端減衰、キャンバスサイズ（`.obj2` のみ: 画面サイズ / カスタム） |
+
+## ドキュメント
+
+- [使い方・パラメータ詳細](https://github.com/Suzukeh/LensFlare_Su/blob/main/docs/usage.md)
+- [しくみと注意点](https://github.com/Suzukeh/LensFlare_Su/blob/main/docs/notes.md)
 
 ## ライセンス
 
