@@ -1,12 +1,13 @@
---information:レンズフレア単体_Su v1.0.0 by Suzuke
+--information:レンズフレア単体_Su v1.1.0 by Suzuke
 --label:光効果
 --[[
     光学レンズフレア単体を生成するカスタムオブジェクト。
+    v1.1.0: 手続き的レンズ汚れ（Lens Dirt）を追加。
+
     タイムラインに単体配置して、標準の合成モード（加算／スクリーン）や
     不透明度・フェード・拡大率・3D配置と組み合わせて使用できます。
 
-    映像への直接適用やフィルタオブジェクトとしての全体適用には
-    `レンズフレア_Su.anm2` を使用してください。
+    映像への直接適用・遮蔽連動・高輝度自動連動には `レンズフレア_Su.anm2` を使用してください。
 ]]
 
 --group:基本,true
@@ -44,6 +45,11 @@
 --track@ring_str:リング強さ,0,200,55,0.1
 --group:
 
+--group:レンズ汚れ,false
+--track@dirt_str:レンズ汚れ,0,200,20,0.1
+--track@dirt_scale:汚れの細かさ,20,300,100,0.1
+--group:
+
 --group:サイズ・詳細,false
 --select@size_mode:キャンバス=0,画面サイズ=0,カスタム=1
 --track@custom_w:幅,64,4096,1920,1
@@ -60,17 +66,52 @@ cbuffer CB : register(b0) {
     float streak_str, streak_len, streak_ang, ghost_str;
     float ghost_num, ghost_size, aperture_sides, seed;
     float ring_str, soft_clip, shimmer_phase, edge_fade;
-    float main_r, main_g, main_b, pad0;
-    float streak_r, streak_g, streak_b, pad1;
+    float main_r, main_g, main_b, dirt_str;
+    float streak_r, streak_g, streak_b, dirt_scale;
 };
 
 static const float TAU = 6.28318530;
+static const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
 
 float hash11(float p) {
     p = frac(p * 0.1031);
     p *= p + 33.33;
     p *= p + p;
     return frac(p);
+}
+
+float2 hash22(float2 p) {
+    float3 p3 = frac(float3(p.xyx) * float3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yzx + 33.33);
+    return frac((p3.xx + p3.yz) * p3.zy);
+}
+
+float dirt_layer(float2 p, float freq, float s_off) {
+    float2 g = p * freq + s_off;
+    float2 cell = floor(g);
+    float2 f = frac(g);
+    float acc = 0.0;
+    [unroll] for (int y = -1; y <= 1; y++) {
+        [unroll] for (int x = -1; x <= 1; x++) {
+            float2 c = cell + float2((float)x, (float)y);
+            float2 rnd = hash22(c);
+            float2 center = float2((float)x, (float)y) + 0.15 + 0.7 * rnd;
+            float r = lerp(0.08, 0.36, hash11(dot(c, float2(12.7, 31.3)) + s_off));
+            float d = length(f - center) / r;
+            float spot = smoothstep(1.0, 0.45, d) * (0.65 + 0.35 * smoothstep(0.3, 0.85, d));
+            float sparse = step(0.58, hash11(dot(c, float2(41.1, 17.9)) + s_off));
+            acc = max(acc, spot * sparse);
+        }
+    }
+    return acc;
+}
+
+float eval_lens_dirt(float2 p, float d_scale, float s_val) {
+    float sc = max(d_scale, 0.1);
+    float d1 = dirt_layer(p, 4.5 * sc, s_val * 3.1 + 1.0);
+    float d2 = dirt_layer(p, 11.0 * sc, s_val * 5.7 + 19.0) * 0.65;
+    float d3 = dirt_layer(p, 24.0 * sc, s_val * 9.3 + 47.0) * 0.35;
+    return saturate(d1 * 0.65 + d2 * 0.55 + d3 * 0.45);
 }
 
 float aperture_dist(float2 q, float sides) {
@@ -223,6 +264,17 @@ float4 ps_lf_obj_Su(float4 pos : SV_Position) : SV_Target {
 
     flare = max(flare * intensity * atten, 0.0);
 
+    // 6. 手続き的レンズ汚れ（Phase 2）
+    if (dirt_str > 1e-4) {
+        float light_wash = exp(-d * 1.6 / sc) * 0.55 * intensity;
+        float flare_energy = dot(flare, LUMA) * 1.4 + light_wash;
+        if (flare_energy > 1e-3) {
+            float dirt = eval_lens_dirt(p, dirt_scale, seed);
+            float3 dirt_col = lerp(main_c, float3(1.0, 0.97, 0.92), 0.35);
+            flare += dirt_col * dirt * saturate(flare_energy) * (dirt_str * 0.42);
+        }
+    }
+
     if (soft_clip > 1e-4) {
         flare = flare / (1.0 + flare * soft_clip);
     }
@@ -328,8 +380,8 @@ local constants = {
     p_streak, p_streak_len, p_streak_ang, p_ghost,
     p_ghost_num, p_ghost_size, p_aperture, seed,
     p_ring, soft_clip / 100, shimmer_phase, edge_fade / 100,
-    main_r, main_g, main_b, 0.0,
-    streak_r, streak_g, streak_b, 0.0,
+    main_r, main_g, main_b, dirt_str / 100,
+    streak_r, streak_g, streak_b, dirt_scale / 100,
 }
 
 obj.setoption("drawtarget", "tempbuffer", w, h)

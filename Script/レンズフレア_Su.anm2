@@ -1,11 +1,12 @@
---information:レンズフレア_Su v1.0.0 by Suzuke
+--information:レンズフレア_Su v1.1.0 by Suzuke
 --label:光効果
 --filter
 --[[
     光学レンズフレアを生成・合成するアニメーション効果（フィルタオブジェクト対応）。
-    光源位置と画面中心を結ぶ光学軸に沿って、コア・グロー・光芒（スターバースト）・
-    アナモルフィックストリーク・色収差付き多角形ゴースト・ハローリングを
-    1パスの HLSL ピクセルシェーダで描画します。
+    v1.1.0:
+      - 手続き的レンズ汚れ（Lens Dirt）を追加
+      - 遮蔽連動（元画像の暗部 / 別レイヤーの不透明領域によるオクルージョン）を追加
+      - 高輝度自動連動（縮小バッファから映像内の明部を抽出し、自動でゴースト＆ストリークを生成）を追加
 
     単体オブジェクトとして配置したい場合は `レンズフレア単体_Su.obj2` を使用してください。
 ]]
@@ -45,13 +46,150 @@
 --track@ring_str:リング強さ,0,200,55,0.1
 --group:
 
+--group:レンズ汚れ・遮蔽,false
+--track@dirt_str:レンズ汚れ,0,200,20,0.1
+--track@dirt_scale:汚れの細かさ,20,300,100,0.1
+--select@occ_mode:遮蔽連動=0,なし=0,元画像の暗部=1,別レイヤー=2
+--track@occ_layer:遮蔽レイヤー,1,100,1,1
+--track@occ_thresh:遮蔽しきい値,0,100,50,0.1
+--track@occ_soft:遮蔽の滑らかさ,1,100,25,0.1
+--group:
+
+--group:高輝度自動連動,false
+--track@auto_str:高輝度連動,0,300,0,0.1
+--track@auto_thresh:抽出しきい値,0,100,75,0.1
+--track@auto_ghost:自動ゴースト,0,200,100,0.1
+--track@auto_streak:自動ストリーク,0,200,80,0.1
+--group:
+
 --group:詳細,false
 --track@soft_clip:ハイライト抑制,0,100,25,0.1
 --track@edge_fade:画面端減衰,0,100,20,0.1
 --group:
 
+--[[pixelshader@ps_lf_bright_Su:
+Texture2D tex : register(t0);
+SamplerState smp : register(s0);
+
+cbuffer CB : register(b0) {
+    float src_w, src_h, dst_w, dst_h;
+    float thresh, knee, pad0, pad1;
+};
+
+static const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
+
+float4 ps_lf_bright_Su(float4 pos : SV_Position) : SV_Target {
+    float2 uv = pos.xy / max(float2(dst_w, dst_h), float2(1.0, 1.0));
+    float2 o = 0.25 / max(float2(dst_w, dst_h), float2(1.0, 1.0));
+
+    float4 c = tex.SampleLevel(smp, uv + float2(-o.x, -o.y), 0)
+             + tex.SampleLevel(smp, uv + float2( o.x, -o.y), 0)
+             + tex.SampleLevel(smp, uv + float2(-o.x,  o.y), 0)
+             + tex.SampleLevel(smp, uv + float2( o.x,  o.y), 0);
+    c *= 0.25;
+
+    float3 rgb = (c.a > 1e-4) ? (c.rgb / c.a) : float3(0.0, 0.0, 0.0);
+    float l = dot(rgb, LUMA);
+    float w = smoothstep(thresh, thresh + max(knee, 0.01), l);
+    return float4(rgb * w * c.a, 1.0);
+}
+]]
+
+--[[pixelshader@ps_lf_auto_Su:
+Texture2D bright_tex : register(t0);
+SamplerState smp : register(s0);
+
+cbuffer CB : register(b0) {
+    float res_w, res_h, auto_ghost, auto_streak;
+    float ca, streak_ang, streak_len, pad0;
+    float streak_r, streak_g, streak_b, pad1;
+};
+
+float4 ps_lf_auto_Su(float4 pos : SV_Position) : SV_Target {
+    float2 res = max(float2(res_w, res_h), float2(1.0, 1.0));
+    float2 uv = pos.xy / res;
+    float3 sum = float3(0.0, 0.0, 0.0);
+
+    // 1. 映像の高輝度部からの点対称ゴースト（色収差付き）
+    if (auto_ghost > 1e-4) {
+        float2 flip_uv = float2(1.0, 1.0) - uv;
+        float2 ghost_vec = (float2(0.5, 0.5) - flip_uv) * 0.36;
+        float2 ca_vec = normalize(ghost_vec + float2(1e-5, 0.0)) * (ca * 0.008);
+        float3 g_acc = float3(0.0, 0.0, 0.0);
+
+        [unroll] for (int i = 0; i < 6; i++) {
+            float fi = (float)i;
+            float2 suv = flip_uv + ghost_vec * (fi + 0.35);
+            if (suv.x >= 0.0 && suv.x <= 1.0 && suv.y >= 0.0 && suv.y <= 1.0) {
+                float d_center = length(float2(0.5, 0.5) - suv) / 0.70710678;
+                float weight = pow(saturate(1.0 - d_center), 2.5);
+                float r = bright_tex.SampleLevel(smp, saturate(suv + ca_vec), 0).r;
+                float g = bright_tex.SampleLevel(smp, suv, 0).g;
+                float b = bright_tex.SampleLevel(smp, saturate(suv - ca_vec), 0).b;
+                float3 tint = 0.65 + 0.35 * cos(6.2831853 * (fi * 0.17 + float3(0.0, 0.33, 0.67)));
+                g_acc += float3(r, g, b) * tint * weight;
+            }
+        }
+        sum += g_acc * (auto_ghost * 0.38);
+    }
+
+    // 2. 映像の高輝度部からのアナモルフィック横ストリーク
+    if (auto_streak > 1e-4) {
+        float2 dir = float2(cos(streak_ang), sin(streak_ang));
+        float aspect = res.x / res.y;
+        float2 step_uv = float2(dir.x / max(aspect, 1e-4), dir.y) * (0.030 * max(streak_len, 0.1));
+        float3 s_acc = float3(0.0, 0.0, 0.0);
+        float wsum = 0.0;
+
+        [unroll] for (int k = -10; k <= 10; k++) {
+            float fk = (float)k;
+            float w = exp(-abs(fk) * 0.20);
+            float2 suv = uv + step_uv * fk;
+            if (suv.x >= 0.0 && suv.x <= 1.0 && suv.y >= 0.0 && suv.y <= 1.0) {
+                s_acc += bright_tex.SampleLevel(smp, suv, 0).rgb * w;
+            }
+            wsum += w;
+        }
+        float3 sc = float3(streak_r, streak_g, streak_b);
+        sum += (s_acc / max(wsum, 1e-4)) * sc * (auto_streak * 1.15);
+    }
+
+    return float4(sum, 1.0);
+}
+]]
+
+--[[pixelshader@ps_lf_blur_Su:
+Texture2D tex : register(t0);
+SamplerState smp : register(s0);
+
+cbuffer CB : register(b0) {
+    float res_w, res_h, dir_x, dir_y;
+    float sigma, pad0, pad1, pad2;
+};
+
+float4 ps_lf_blur_Su(float4 pos : SV_Position) : SV_Target {
+    float2 res = max(float2(res_w, res_h), float2(1.0, 1.0));
+    float2 uv = pos.xy / res;
+    float2 step_uv = float2(dir_x, dir_y) / res;
+    float s = max(sigma, 0.5);
+
+    float4 sum = tex.SampleLevel(smp, uv, 0);
+    float wsum = 1.0;
+    [unroll] for (int i = 0; i < 6; i++) {
+        float o = ((float)i + 0.5) * s * 0.5;
+        float w = exp(-0.5 * (o * o) / (s * s));
+        sum += (tex.SampleLevel(smp, uv + step_uv * o, 0)
+              + tex.SampleLevel(smp, uv - step_uv * o, 0)) * w;
+        wsum += 2.0 * w;
+    }
+    return sum / wsum;
+}
+]]
+
 --[[pixelshader@ps_lf_render_Su:
 Texture2D src_tex : register(t0);
+Texture2D occ_tex : register(t1);
+Texture2D auto_tex : register(t2);
 SamplerState smp : register(s0);
 
 cbuffer CB : register(b0) {
@@ -61,12 +199,13 @@ cbuffer CB : register(b0) {
     float streak_str, streak_len, streak_ang, ghost_str;
     float ghost_num, ghost_size, aperture_sides, seed;
     float ring_str, soft_clip, shimmer_phase, edge_fade;
-    float main_r, main_g, main_b, pad0;
-    float streak_r, streak_g, streak_b, pad1;
+    float main_r, main_g, main_b, dirt_str;
+    float streak_r, streak_g, streak_b, dirt_scale;
+    float occ_mode, occ_thresh, occ_soft, auto_str;
 };
 
-static const float PI = 3.14159265;
 static const float TAU = 6.28318530;
+static const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
 
 float hash11(float p) {
     p = frac(p * 0.1031);
@@ -75,7 +214,41 @@ float hash11(float p) {
     return frac(p);
 }
 
-// 絞り形状（0=円、N>=3=やや丸みのある正N角形）の距離関数
+float2 hash22(float2 p) {
+    float3 p3 = frac(float3(p.xyx) * float3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yzx + 33.33);
+    return frac((p3.xx + p3.yz) * p3.zy);
+}
+
+// 1オクターブの手続き的ボケ汚れ（格子ごとにランダム位置・半径の円ボケを生成）
+float dirt_layer(float2 p, float freq, float s_off) {
+    float2 g = p * freq + s_off;
+    float2 cell = floor(g);
+    float2 f = frac(g);
+    float acc = 0.0;
+    [unroll] for (int y = -1; y <= 1; y++) {
+        [unroll] for (int x = -1; x <= 1; x++) {
+            float2 c = cell + float2((float)x, (float)y);
+            float2 rnd = hash22(c);
+            float2 center = float2((float)x, (float)y) + 0.15 + 0.7 * rnd;
+            float r = lerp(0.08, 0.36, hash11(dot(c, float2(12.7, 31.3)) + s_off));
+            float d = length(f - center) / r;
+            float spot = smoothstep(1.0, 0.45, d) * (0.65 + 0.35 * smoothstep(0.3, 0.85, d));
+            float sparse = step(0.58, hash11(dot(c, float2(41.1, 17.9)) + s_off));
+            acc = max(acc, spot * sparse);
+        }
+    }
+    return acc;
+}
+
+float eval_lens_dirt(float2 p, float d_scale, float s_val) {
+    float sc = max(d_scale, 0.1);
+    float d1 = dirt_layer(p, 4.5 * sc, s_val * 3.1 + 1.0);
+    float d2 = dirt_layer(p, 11.0 * sc, s_val * 5.7 + 19.0) * 0.65;
+    float d3 = dirt_layer(p, 24.0 * sc, s_val * 9.3 + 47.0) * 0.35;
+    return saturate(d1 * 0.65 + d2 * 0.55 + d3 * 0.45);
+}
+
 float aperture_dist(float2 q, float sides) {
     float r = length(q);
     if (sides < 2.5) {
@@ -87,13 +260,11 @@ float aperture_dist(float2 q, float sides) {
     return lerp(r, d_poly, 0.85);
 }
 
-// 光学コーティング風の微妙な反射色
 float3 ghost_tint(float h) {
     float3 c = 0.55 + 0.45 * cos(TAU * (h + float3(0.0, 0.33, 0.67)));
     return lerp(float3(1.0, 1.0, 1.0), c, 0.65);
 }
 
-// 1つのゴースト要素のマスク値
 float eval_ghost_shape(float2 p, float2 center, float rad, float sides, float ring_type) {
     float2 q = p - center;
     float d = aperture_dist(q, sides) / max(rad, 1e-4);
@@ -101,7 +272,6 @@ float eval_ghost_shape(float2 p, float2 center, float rad, float sides, float ri
         return 0.0;
     }
     float body = smoothstep(1.05, 0.72, d);
-    // 縁がわずかに明るい光学反射の質感
     float rim = smoothstep(0.55, 0.92, d) * smoothstep(1.08, 0.92, d);
     if (ring_type > 0.65) {
         return rim * 0.9 + body * 0.12;
@@ -109,17 +279,49 @@ float eval_ghost_shape(float2 p, float2 center, float rad, float sides, float ri
     return body * 0.42 + rim * 0.58;
 }
 
+// 光源位置の遮蔽率（1.0=完全に可視、0.0=完全に遮蔽）
+float eval_occlusion(float2 light_uv, float aspect) {
+    if (occ_mode < 0.5) {
+        return 1.0;
+    }
+    // 画面外の光源は遮蔽判定を緩やかに可視扱いとする
+    if (light_uv.x < -0.05 || light_uv.x > 1.05 || light_uv.y < -0.05 || light_uv.y > 1.05) {
+        return 1.0;
+    }
+
+    static const float2 OFFSETS[9] = {
+        float2( 0.0,  0.0),
+        float2( 1.0,  0.0), float2(-1.0,  0.0),
+        float2( 0.0,  1.0), float2( 0.0, -1.0),
+        float2( 0.7,  0.7), float2(-0.7,  0.7),
+        float2( 0.7, -0.7), float2(-0.7, -0.7)
+    };
+    float2 rad = float2(0.018 / max(aspect, 1e-4), 0.018);
+    float vis_sum = 0.0;
+    float soft = max(occ_soft, 0.01);
+
+    [unroll] for (int i = 0; i < 9; i++) {
+        float2 suv = saturate(light_uv + OFFSETS[i] * rad);
+        if (occ_mode < 1.5) {
+            // モード1: 元画像の暗部で遮蔽（明るい部分で可視）
+            float4 c = src_tex.SampleLevel(smp, suv, 0);
+            float3 rgb = (c.a > 1e-4) ? (c.rgb / c.a) : float3(0.0, 0.0, 0.0);
+            float l = dot(rgb, LUMA) * c.a;
+            vis_sum += smoothstep(occ_thresh - soft, occ_thresh + soft, l);
+        } else {
+            // モード2: 別レイヤーの不透明領域で遮蔽（透明なら可視）
+            float4 c = occ_tex.SampleLevel(smp, suv, 0);
+            float occ = smoothstep(occ_thresh - soft, occ_thresh + soft, c.a);
+            vis_sum += (1.0 - occ);
+        }
+    }
+    return vis_sum / 9.0;
+}
+
 float4 ps_lf_render_Su(float4 pos : SV_Position) : SV_Target {
     float2 res = max(float2(res_w, res_h), float2(1.0, 1.0));
     float2 uv = pos.xy / res;
     float4 src = src_tex.SampleLevel(smp, uv, 0);
-
-    if (intensity <= 1e-4) {
-        if (blend_mode > 1.5) {
-            return float4(0.0, 0.0, 0.0, 0.0);
-        }
-        return src;
-    }
 
     float aspect = res.x / res.y;
     float2 p = (uv - 0.5) * float2(aspect, 1.0);
@@ -128,117 +330,136 @@ float4 ps_lf_render_Su(float4 pos : SV_Position) : SV_Target {
     float d = length(dp);
     float sc = max(scale, 0.05);
 
-    // 画面端・画面外へ離れたときの自然な減衰
-    float light_dist = length(l) / max(aspect, 1.0);
-    float atten = 1.0 / (1.0 + light_dist * light_dist * edge_fade * 2.2);
-
     float3 main_c = float3(main_r, main_g, main_b);
     float3 streak_c = float3(streak_r, streak_g, streak_b);
-    float3 flare = float3(0.0, 0.0, 0.0);
+    float3 manual_flare = float3(0.0, 0.0, 0.0);
 
-    // 1. コア & グロー
-    if (glow_str > 1e-4) {
-        float core = exp(-d * 30.0 / sc) * 1.45;
-        float mid = exp(-d * 7.0 / sc) * 0.52;
-        float wide = (1.0 / (1.0 + (d * 3.2 / sc) * (d * 3.2 / sc))) * 0.20;
-        float3 glow_rgb = float3(1.0, 0.99, 0.97) * core + main_c * (mid + wide);
-        flare += glow_rgb * glow_str;
-    }
+    float occ_vis = (intensity > 1e-4) ? eval_occlusion(float2(light_x, light_y), aspect) : 0.0;
 
-    // 2. 光芒（スターバースト）
-    if (ray_str > 1e-4) {
-        float ang = atan2(dp.y, dp.x) + ray_rot;
-        float r_main = pow(max(0.0, cos(ang * ray_count)), 16.0);
-        float r_sub = pow(max(0.0, cos(ang * ray_count * 2.0 + shimmer_phase)), 24.0) * 0.35;
-        float ray_falloff = exp(-d * 4.2 / sc) / (1.0 + d * 7.5 / sc);
-        float ray_val = (r_main + r_sub) * ray_falloff;
+    if (intensity > 1e-4 && occ_vis > 1e-4) {
+        float light_dist = length(l) / max(aspect, 1.0);
+        float atten = 1.0 / (1.0 + light_dist * light_dist * edge_fade * 2.2);
 
-        // わずかな色分散で光芒の端に虹色のニュアンスを付与
-        float3 ray_disp = float3(
-            exp(-d * (4.0 - ca * 0.6) / sc),
-            exp(-d * 4.2 / sc),
-            exp(-d * (4.4 + ca * 0.6) / sc)
-        );
-        flare += main_c * lerp(float3(1.0, 1.0, 1.0), ray_disp, saturate(ca)) * ray_val * ray_str * 1.25;
-    }
-
-    // 3. アナモルフィック・ストリーク
-    if (streak_str > 1e-4) {
-        float cs = cos(streak_ang);
-        float sn = sin(streak_ang);
-        float rx = dp.x * cs + dp.y * sn;
-        float ry = -dp.x * sn + dp.y * cs;
-
-        float v_thin = exp(-abs(ry) * 95.0 / sc);
-        float v_soft = exp(-abs(ry) * 20.0 / sc) * 0.28;
-        float h_decay = exp(-abs(rx) / (0.48 * max(streak_len, 0.05) * sc));
-        float h_core = exp(-abs(rx) / (0.14 * max(streak_len, 0.05) * sc));
-
-        float3 s_rgb = streak_c * (v_thin * 0.75 + v_soft) * h_decay
-                     + lerp(streak_c, float3(1.0, 1.0, 1.0), 0.7) * v_thin * h_core * 0.55;
-        flare += s_rgb * streak_str;
-    }
-
-    // 4. 光学ゴースト群（色収差付き）
-    if (ghost_str > 1e-4 && ghost_num >= 0.5) {
-        int count = (int)clamp(ghost_num + 0.5, 0.0, 16.0);
-        float ca_off = ca * 0.045;
-        float3 ghost_sum = float3(0.0, 0.0, 0.0);
-
-        [loop] for (int i = 0; i < 16; i++) {
-            if (i >= count) {
-                break;
-            }
-            float fi = (float)i;
-            float base_seed = seed * 37.13 + fi * 13.71;
-            float h0 = hash11(base_seed + 1.1);
-            float h1 = hash11(base_seed + 2.3);
-            float h2 = hash11(base_seed + 3.7);
-            float h3 = hash11(base_seed + 5.9);
-
-            // 軸上の配置係数（0=画面中心、-1=光源側、+1=対称位置）
-            float t = lerp(-0.55, 1.85, (fi + 0.2 + h0 * 0.6) / max((float)count, 1.0));
-            float rad = lerp(0.022, 0.145, h1 * h1) * ghost_size * sc;
-            float alpha_w = lerp(0.14, 0.48, (1.0 - h1) * 0.7 + 0.3);
-
-            float2 c_r = -l * (t * (1.0 - ca_off));
-            float2 c_g = -l * t;
-            float2 c_b = -l * (t * (1.0 + ca_off));
-
-            float mr = eval_ghost_shape(p, c_r, rad, aperture_sides, h2);
-            float mg = eval_ghost_shape(p, c_g, rad, aperture_sides, h2);
-            float mb = eval_ghost_shape(p, c_b, rad, aperture_sides, h2);
-
-            float3 tint = ghost_tint(h3) * lerp(float3(1.0, 1.0, 1.0), main_c, 0.45);
-            ghost_sum += float3(mr, mg, mb) * tint * alpha_w;
+        // 1. コア & グロー
+        if (glow_str > 1e-4) {
+            float core = exp(-d * 30.0 / sc) * 1.45;
+            float mid = exp(-d * 7.0 / sc) * 0.52;
+            float wide = (1.0 / (1.0 + (d * 3.2 / sc) * (d * 3.2 / sc))) * 0.20;
+            float3 glow_rgb = float3(1.0, 0.99, 0.97) * core + main_c * (mid + wide);
+            manual_flare += glow_rgb * glow_str;
         }
-        flare += ghost_sum * ghost_str;
+
+        // 2. 光芒（スターバースト）
+        if (ray_str > 1e-4) {
+            float ang = atan2(dp.y, dp.x) + ray_rot;
+            float r_main = pow(max(0.0, cos(ang * ray_count)), 16.0);
+            float r_sub = pow(max(0.0, cos(ang * ray_count * 2.0 + shimmer_phase)), 24.0) * 0.35;
+            float ray_falloff = exp(-d * 4.2 / sc) / (1.0 + d * 7.5 / sc);
+            float ray_val = (r_main + r_sub) * ray_falloff;
+
+            float3 ray_disp = float3(
+                exp(-d * (4.0 - ca * 0.6) / sc),
+                exp(-d * 4.2 / sc),
+                exp(-d * (4.4 + ca * 0.6) / sc)
+            );
+            manual_flare += main_c * lerp(float3(1.0, 1.0, 1.0), ray_disp, saturate(ca)) * ray_val * ray_str * 1.25;
+        }
+
+        // 3. アナモルフィック・ストリーク
+        if (streak_str > 1e-4) {
+            float cs = cos(streak_ang);
+            float sn = sin(streak_ang);
+            float rx = dp.x * cs + dp.y * sn;
+            float ry = -dp.x * sn + dp.y * cs;
+
+            float v_thin = exp(-abs(ry) * 95.0 / sc);
+            float v_soft = exp(-abs(ry) * 20.0 / sc) * 0.28;
+            float h_decay = exp(-abs(rx) / (0.48 * max(streak_len, 0.05) * sc));
+            float h_core = exp(-abs(rx) / (0.14 * max(streak_len, 0.05) * sc));
+
+            float3 s_rgb = streak_c * (v_thin * 0.75 + v_soft) * h_decay
+                         + lerp(streak_c, float3(1.0, 1.0, 1.0), 0.7) * v_thin * h_core * 0.55;
+            manual_flare += s_rgb * streak_str;
+        }
+
+        // 4. 光学ゴースト群（色収差付き）
+        if (ghost_str > 1e-4 && ghost_num >= 0.5) {
+            int count = (int)clamp(ghost_num + 0.5, 0.0, 16.0);
+            float ca_off = ca * 0.045;
+            float3 ghost_sum = float3(0.0, 0.0, 0.0);
+
+            [loop] for (int i = 0; i < 16; i++) {
+                if (i >= count) {
+                    break;
+                }
+                float fi = (float)i;
+                float base_seed = seed * 37.13 + fi * 13.71;
+                float h0 = hash11(base_seed + 1.1);
+                float h1 = hash11(base_seed + 2.3);
+                float h2 = hash11(base_seed + 3.7);
+                float h3 = hash11(base_seed + 5.9);
+
+                float t = lerp(-0.55, 1.85, (fi + 0.2 + h0 * 0.6) / max((float)count, 1.0));
+                float rad = lerp(0.022, 0.145, h1 * h1) * ghost_size * sc;
+                float alpha_w = lerp(0.14, 0.48, (1.0 - h1) * 0.7 + 0.3);
+
+                float2 c_r = -l * (t * (1.0 - ca_off));
+                float2 c_g = -l * t;
+                float2 c_b = -l * (t * (1.0 + ca_off));
+
+                float mr = eval_ghost_shape(p, c_r, rad, aperture_sides, h2);
+                float mg = eval_ghost_shape(p, c_g, rad, aperture_sides, h2);
+                float mb = eval_ghost_shape(p, c_b, rad, aperture_sides, h2);
+
+                float3 tint = ghost_tint(h3) * lerp(float3(1.0, 1.0, 1.0), main_c, 0.45);
+                ghost_sum += float3(mr, mg, mb) * tint * alpha_w;
+            }
+            manual_flare += ghost_sum * ghost_str;
+        }
+
+        // 5. ハローリング（分光リング）
+        if (ring_str > 1e-4) {
+            float2 ring_center = -l * 0.45;
+            float dr = length(p - ring_center);
+            float base_r = 0.34 * sc;
+            float width = 0.032 * sc;
+            float ca_r = ca * 0.022 * sc;
+
+            float rr = exp(-pow((dr - (base_r + ca_r)) / width, 2.0));
+            float rg = exp(-pow((dr - base_r) / width, 2.0));
+            float rb = exp(-pow((dr - (base_r - ca_r)) / width, 2.0));
+
+            float2 dir_l = (length(l) > 1e-4) ? normalize(l) : float2(1.0, 0.0);
+            float2 dir_p = (dr > 1e-4) ? (p - ring_center) / dr : float2(1.0, 0.0);
+            float arc = 0.45 + 0.55 * saturate(dot(dir_p, -dir_l) * 0.65 + 0.35);
+
+            float3 ring_rgb = float3(rr, rg, rb) * lerp(float3(1.0, 1.0, 1.0), main_c, 0.35) * arc * 0.28;
+            manual_flare += ring_rgb * ring_str;
+        }
+
+        manual_flare = max(manual_flare * intensity * atten * occ_vis, 0.0);
     }
 
-    // 5. ハローリング（分光リング）
-    if (ring_str > 1e-4) {
-        float2 ring_center = -l * 0.45;
-        float dr = length(p - ring_center);
-        float base_r = 0.34 * sc;
-        float width = 0.032 * sc;
-        float ca_r = ca * 0.022 * sc;
-
-        float rr = exp(-pow((dr - (base_r + ca_r)) / width, 2.0));
-        float rg = exp(-pow((dr - base_r) / width, 2.0));
-        float rb = exp(-pow((dr - (base_r - ca_r)) / width, 2.0));
-
-        // 光学軸方向の向きでリングに強弱（三日月状の自然な光輪）
-        float2 dir_l = (length(l) > 1e-4) ? normalize(l) : float2(1.0, 0.0);
-        float2 dir_p = (dr > 1e-4) ? (p - ring_center) / dr : float2(1.0, 0.0);
-        float arc = 0.45 + 0.55 * saturate(dot(dir_p, -dir_l) * 0.65 + 0.35);
-
-        float3 ring_rgb = float3(rr, rg, rb) * lerp(float3(1.0, 1.0, 1.0), main_c, 0.35) * arc * 0.28;
-        flare += ring_rgb * ring_str;
+    // 6. 高輝度自動連動フレア（Phase 3）
+    float3 auto_flare = float3(0.0, 0.0, 0.0);
+    if (auto_str > 1e-4) {
+        auto_flare = max(auto_tex.SampleLevel(smp, uv, 0).rgb * auto_str, 0.0);
     }
 
-    flare = max(flare * intensity * atten, 0.0);
+    float3 flare = manual_flare + auto_flare;
 
-    // ハイライト抑制（ソフトロールオフで中心の白飛び破綻を防ぐ）
+    // 7. 手続き的レンズ汚れ（Phase 2: フレアや光源の光量に応じて浮かび上がる）
+    if (dirt_str > 1e-4) {
+        float light_wash = (intensity > 1e-4 && occ_vis > 1e-4)
+            ? (exp(-d * 1.6 / sc) * 0.55 * intensity * occ_vis) : 0.0;
+        float flare_energy = dot(flare, LUMA) * 1.4 + light_wash;
+        if (flare_energy > 1e-3) {
+            float dirt = eval_lens_dirt(p, dirt_scale, seed);
+            float3 dirt_col = lerp(main_c, float3(1.0, 0.97, 0.92), 0.35);
+            flare += dirt_col * dirt * saturate(flare_energy) * (dirt_str * 0.42);
+        }
+    }
+
     if (soft_clip > 1e-4) {
         flare = flare / (1.0 + flare * soft_clip);
     }
@@ -246,23 +467,19 @@ float4 ps_lf_render_Su(float4 pos : SV_Position) : SV_Target {
     float fl_a = saturate(max(flare.r, max(flare.g, flare.b)));
 
     if (blend_mode > 1.5) {
-        // フレアのみ（乗算済みアルファ出力）
         return float4(flare, fl_a);
     }
     if (blend_mode > 0.5) {
-        // スクリーン（乗算済みアルファ安全版）
         float3 out_rgb = src.rgb + flare * (1.0 - saturate(src.rgb));
         float out_a = max(src.a, fl_a);
         return float4(out_rgb, out_a);
     }
-    // 加算
     float3 out_rgb = src.rgb + flare;
     float out_a = max(src.a, fl_a);
     return float4(out_rgb, out_a);
 }
 ]]
 
--- プレビュー上で光源位置をドラッグ操作できるアンカー
 obj.setanchor("pos_x,pos_y", 1, "small")
 
 local maxw, maxh = obj.getinfo("image_max")
@@ -276,7 +493,6 @@ local function unpack_rgb(color)
     return r, g, b
 end
 
--- プリセット定義（0=カスタム時はパラメータ値をそのまま使用）
 local p_glow = glow_str / 100
 local p_ray = ray_str / 100
 local p_ray_cnt = math.floor(ray_count + 0.5)
@@ -293,7 +509,6 @@ local main_r, main_g, main_b = unpack_rgb(main_col)
 local streak_r, streak_g, streak_b = unpack_rgb(streak_col)
 
 if preset == 1 then
-    -- シネマティック（アナモルフィック）
     main_r, main_g, main_b = unpack_rgb(0xd8ecff)
     streak_r, streak_g, streak_b = unpack_rgb(0x3ca0ff)
     p_glow = 0.85
@@ -308,7 +523,6 @@ if preset == 1 then
     p_aperture = 0
     p_ring = 0.35
 elseif preset == 2 then
-    -- 太陽光（ウォーム）
     main_r, main_g, main_b = unpack_rgb(0xffdfa8)
     streak_r, streak_g, streak_b = unpack_rgb(0xffc978)
     p_glow = 1.25
@@ -322,7 +536,6 @@ elseif preset == 2 then
     p_aperture = 6
     p_ring = 0.85
 elseif preset == 3 then
-    -- SF / サイバー
     main_r, main_g, main_b = unpack_rgb(0x88f4ff)
     streak_r, streak_g, streak_b = unpack_rgb(0xff48c4)
     p_glow = 0.95
@@ -336,7 +549,6 @@ elseif preset == 3 then
     p_aperture = 8
     p_ring = 0.95
 elseif preset == 4 then
-    -- ソフト / ドリーミー
     main_r, main_g, main_b = unpack_rgb(0xffeef8)
     streak_r, streak_g, streak_b = unpack_rgb(0xc8dcff)
     p_glow = 1.35
@@ -351,6 +563,56 @@ elseif preset == 4 then
     p_ring = 0.60
 end
 
+local SRC = "cache:LensFlare_Su_src"
+local OCC = "cache:LensFlare_Su_occ"
+local B1 = "cache:LensFlare_Su_b1"
+local AUTO = "cache:LensFlare_Su_auto"
+
+obj.copybuffer(SRC, "object")
+
+-- 遮蔽連動（別レイヤーモード時は指定レイヤーを読み込む）
+-- 自レイヤーを指定すると再帰呼び出しエラーになるため安全にスキップする
+if occ_mode == 2 then
+    local layer_no = math.max(1, math.floor(occ_layer + 0.5))
+    if layer_no ~= obj.layer and obj.load("layer", layer_no, true) then
+        obj.copybuffer(OCC, "object")
+        obj.copybuffer("object", SRC)
+    else
+        obj.clearbuffer(OCC, 1, 1)
+    end
+else
+    obj.clearbuffer(OCC, 1, 1)
+end
+
+-- 高輝度自動連動（auto_str > 0 のときだけ 1/4 縮小パスを実行）
+local auto_v = auto_str / 100
+if auto_v > 1e-4 then
+    local bw = math.max(1, math.ceil(w / 4))
+    local bh = math.max(1, math.ceil(h / 4))
+    local thresh = auto_thresh / 100
+
+    obj.clearbuffer(B1, bw, bh)
+    obj.pixelshader("ps_lf_bright_Su", B1, { SRC },
+        { w, h, bw, bh, thresh, 0.15, 0.0, 0.0 }, "copy", "clamp")
+
+    obj.clearbuffer(AUTO, bw, bh)
+    obj.pixelshader("ps_lf_auto_Su", AUTO, { B1 },
+        {
+            bw, bh, auto_ghost / 100, auto_streak / 100,
+            ca / 100, p_streak_ang, p_streak_len, 0.0,
+            streak_r, streak_g, streak_b, 0.0,
+        },
+        "copy", "clamp")
+
+    -- 横長に滑らか・縦はシャープな異方性分離ガウスで仕上げる
+    obj.pixelshader("ps_lf_blur_Su", B1, { AUTO },
+        { bw, bh, 1.0, 0.0, 3.0, 0.0, 0.0, 0.0 }, "copy", "clamp")
+    obj.pixelshader("ps_lf_blur_Su", AUTO, { B1 },
+        { bw, bh, 0.0, 1.0, 1.2, 0.0, 0.0, 0.0 }, "copy", "clamp")
+else
+    obj.clearbuffer(AUTO, 1, 1)
+end
+
 local light_uv_x = 0.5 + pos_x / w
 local light_uv_y = 0.5 + pos_y / h
 local shimmer_phase = (pos_x * 0.013 + pos_y * 0.017)
@@ -362,11 +624,9 @@ local constants = {
     p_streak, p_streak_len, p_streak_ang, p_ghost,
     p_ghost_num, p_ghost_size, p_aperture, seed,
     p_ring, soft_clip / 100, shimmer_phase, edge_fade / 100,
-    main_r, main_g, main_b, 0.0,
-    streak_r, streak_g, streak_b, 0.0,
+    main_r, main_g, main_b, dirt_str / 100,
+    streak_r, streak_g, streak_b, dirt_scale / 100,
+    occ_mode, occ_thresh / 100, occ_soft / 100, auto_v,
 }
 
--- 元画像をキャッシュへ退避してから object へ描画する（入力と出力の同時参照を避ける）
-local SRC = "cache:LensFlare_Su_src"
-obj.copybuffer(SRC, "object")
-obj.pixelshader("ps_lf_render_Su", "object", { SRC }, constants, "copy", "clamp")
+obj.pixelshader("ps_lf_render_Su", "object", { SRC, OCC, AUTO }, constants, "copy", "clamp")
