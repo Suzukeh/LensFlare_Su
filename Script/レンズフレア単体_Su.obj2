@@ -1,0 +1,339 @@
+--information:レンズフレア単体_Su v1.0.0 by Suzuke
+--label:光効果
+--[[
+    光学レンズフレア単体を生成するカスタムオブジェクト。
+    タイムラインに単体配置して、標準の合成モード（加算／スクリーン）や
+    不透明度・フェード・拡大率・3D配置と組み合わせて使用できます。
+
+    映像への直接適用やフィルタオブジェクトとしての全体適用には
+    `レンズフレア_Su.anm2` を使用してください。
+]]
+
+--group:基本,true
+--select@preset:プリセット=0,カスタム=0,シネマティック=1,太陽光=2,SF=3,ソフト=4
+--track@pos_x:光源X,-4000,4000,-260,0.5
+--track@pos_y:光源Y,-4000,4000,-150,0.5
+--trackgroup@pos_x,pos_y:光源位置
+--track@intensity:強さ,0,300,100,0.1
+--track@scale:スケール,10,300,100,0.1
+--color@main_col:全体の色,0xfff2dc
+--track@ca:色収差,0,200,45,0.1
+--select@bg_mode:背景=0,透過=0,黒背景=1
+--group:
+
+--group:コア・光芒,true
+--track@glow_str:グロー強さ,0,200,100,0.1
+--track@ray_str:光芒強さ,0,200,70,0.1
+--track@ray_count:光芒の本数,2,16,6,1
+--track@ray_rot:光芒の回転,-360,360,15,0.1
+--group:
+
+--group:ストリーク,true
+--track@streak_str:ストリーク強さ,0,200,65,0.1
+--track@streak_len:ストリーク長さ,10,300,100,0.1
+--track@streak_ang:ストリーク角度,-180,180,0,0.1
+--color@streak_col:ストリーク色,0x66b8ff
+--group:
+
+--group:ゴースト・リング,true
+--track@ghost_str:ゴースト強さ,0,200,85,0.1
+--track@ghost_num:ゴースト個数,0,16,8,1
+--track@ghost_size:ゴーストサイズ,20,300,100,0.1
+--select@aperture:絞り形状=6,円=0,6角形=6,7角形=7,8角形=8
+--track@seed:配置シード,0,999,1,1
+--track@ring_str:リング強さ,0,200,55,0.1
+--group:
+
+--group:サイズ・詳細,false
+--select@size_mode:キャンバス=0,画面サイズ=0,カスタム=1
+--track@custom_w:幅,64,4096,1920,1
+--track@custom_h:高さ,64,4096,1080,1
+--track@soft_clip:ハイライト抑制,0,100,25,0.1
+--track@edge_fade:画面端減衰,0,100,20,0.1
+--group:
+
+--[[pixelshader@ps_lf_obj_Su:
+cbuffer CB : register(b0) {
+    float res_w, res_h, light_x, light_y;
+    float intensity, scale, ca, bg_mode;
+    float glow_str, ray_str, ray_count, ray_rot;
+    float streak_str, streak_len, streak_ang, ghost_str;
+    float ghost_num, ghost_size, aperture_sides, seed;
+    float ring_str, soft_clip, shimmer_phase, edge_fade;
+    float main_r, main_g, main_b, pad0;
+    float streak_r, streak_g, streak_b, pad1;
+};
+
+static const float TAU = 6.28318530;
+
+float hash11(float p) {
+    p = frac(p * 0.1031);
+    p *= p + 33.33;
+    p *= p + p;
+    return frac(p);
+}
+
+float aperture_dist(float2 q, float sides) {
+    float r = length(q);
+    if (sides < 2.5) {
+        return r;
+    }
+    float a = atan2(q.y, q.x);
+    float sector = TAU / sides;
+    float d_poly = cos(floor(0.5 + a / sector) * sector - a) * r;
+    return lerp(r, d_poly, 0.85);
+}
+
+float3 ghost_tint(float h) {
+    float3 c = 0.55 + 0.45 * cos(TAU * (h + float3(0.0, 0.33, 0.67)));
+    return lerp(float3(1.0, 1.0, 1.0), c, 0.65);
+}
+
+float eval_ghost_shape(float2 p, float2 center, float rad, float sides, float ring_type) {
+    float2 q = p - center;
+    float d = aperture_dist(q, sides) / max(rad, 1e-4);
+    if (d > 1.35) {
+        return 0.0;
+    }
+    float body = smoothstep(1.05, 0.72, d);
+    float rim = smoothstep(0.55, 0.92, d) * smoothstep(1.08, 0.92, d);
+    if (ring_type > 0.65) {
+        return rim * 0.9 + body * 0.12;
+    }
+    return body * 0.42 + rim * 0.58;
+}
+
+float4 ps_lf_obj_Su(float4 pos : SV_Position) : SV_Target {
+    if (intensity <= 1e-4) {
+        return float4(0.0, 0.0, 0.0, (bg_mode > 0.5) ? 1.0 : 0.0);
+    }
+
+    float2 res = max(float2(res_w, res_h), float2(1.0, 1.0));
+    float2 uv = pos.xy / res;
+    float aspect = res.x / res.y;
+    float2 p = (uv - 0.5) * float2(aspect, 1.0);
+    float2 l = (float2(light_x, light_y) - 0.5) * float2(aspect, 1.0);
+    float2 dp = p - l;
+    float d = length(dp);
+    float sc = max(scale, 0.05);
+
+    float light_dist = length(l) / max(aspect, 1.0);
+    float atten = 1.0 / (1.0 + light_dist * light_dist * edge_fade * 2.2);
+
+    float3 main_c = float3(main_r, main_g, main_b);
+    float3 streak_c = float3(streak_r, streak_g, streak_b);
+    float3 flare = float3(0.0, 0.0, 0.0);
+
+    // 1. コア & グロー
+    if (glow_str > 1e-4) {
+        float core = exp(-d * 30.0 / sc) * 1.45;
+        float mid = exp(-d * 7.0 / sc) * 0.52;
+        float wide = (1.0 / (1.0 + (d * 3.2 / sc) * (d * 3.2 / sc))) * 0.20;
+        float3 glow_rgb = float3(1.0, 0.99, 0.97) * core + main_c * (mid + wide);
+        flare += glow_rgb * glow_str;
+    }
+
+    // 2. 光芒（スターバースト）
+    if (ray_str > 1e-4) {
+        float ang = atan2(dp.y, dp.x) + ray_rot;
+        float r_main = pow(max(0.0, cos(ang * ray_count)), 16.0);
+        float r_sub = pow(max(0.0, cos(ang * ray_count * 2.0 + shimmer_phase)), 24.0) * 0.35;
+        float ray_falloff = exp(-d * 4.2 / sc) / (1.0 + d * 7.5 / sc);
+        float ray_val = (r_main + r_sub) * ray_falloff;
+
+        float3 ray_disp = float3(
+            exp(-d * (4.0 - ca * 0.6) / sc),
+            exp(-d * 4.2 / sc),
+            exp(-d * (4.4 + ca * 0.6) / sc)
+        );
+        flare += main_c * lerp(float3(1.0, 1.0, 1.0), ray_disp, saturate(ca)) * ray_val * ray_str * 1.25;
+    }
+
+    // 3. アナモルフィック・ストリーク
+    if (streak_str > 1e-4) {
+        float cs = cos(streak_ang);
+        float sn = sin(streak_ang);
+        float rx = dp.x * cs + dp.y * sn;
+        float ry = -dp.x * sn + dp.y * cs;
+
+        float v_thin = exp(-abs(ry) * 95.0 / sc);
+        float v_soft = exp(-abs(ry) * 20.0 / sc) * 0.28;
+        float h_decay = exp(-abs(rx) / (0.48 * max(streak_len, 0.05) * sc));
+        float h_core = exp(-abs(rx) / (0.14 * max(streak_len, 0.05) * sc));
+
+        float3 s_rgb = streak_c * (v_thin * 0.75 + v_soft) * h_decay
+                     + lerp(streak_c, float3(1.0, 1.0, 1.0), 0.7) * v_thin * h_core * 0.55;
+        flare += s_rgb * streak_str;
+    }
+
+    // 4. 光学ゴースト群（色収差付き）
+    if (ghost_str > 1e-4 && ghost_num >= 0.5) {
+        int count = (int)clamp(ghost_num + 0.5, 0.0, 16.0);
+        float ca_off = ca * 0.045;
+        float3 ghost_sum = float3(0.0, 0.0, 0.0);
+
+        [loop] for (int i = 0; i < 16; i++) {
+            if (i >= count) {
+                break;
+            }
+            float fi = (float)i;
+            float base_seed = seed * 37.13 + fi * 13.71;
+            float h0 = hash11(base_seed + 1.1);
+            float h1 = hash11(base_seed + 2.3);
+            float h2 = hash11(base_seed + 3.7);
+            float h3 = hash11(base_seed + 5.9);
+
+            float t = lerp(-0.55, 1.85, (fi + 0.2 + h0 * 0.6) / max((float)count, 1.0));
+            float rad = lerp(0.022, 0.145, h1 * h1) * ghost_size * sc;
+            float alpha_w = lerp(0.14, 0.48, (1.0 - h1) * 0.7 + 0.3);
+
+            float2 c_r = -l * (t * (1.0 - ca_off));
+            float2 c_g = -l * t;
+            float2 c_b = -l * (t * (1.0 + ca_off));
+
+            float mr = eval_ghost_shape(p, c_r, rad, aperture_sides, h2);
+            float mg = eval_ghost_shape(p, c_g, rad, aperture_sides, h2);
+            float mb = eval_ghost_shape(p, c_b, rad, aperture_sides, h2);
+
+            float3 tint = ghost_tint(h3) * lerp(float3(1.0, 1.0, 1.0), main_c, 0.45);
+            ghost_sum += float3(mr, mg, mb) * tint * alpha_w;
+        }
+        flare += ghost_sum * ghost_str;
+    }
+
+    // 5. ハローリング（分光リング）
+    if (ring_str > 1e-4) {
+        float2 ring_center = -l * 0.45;
+        float dr = length(p - ring_center);
+        float base_r = 0.34 * sc;
+        float width = 0.032 * sc;
+        float ca_r = ca * 0.022 * sc;
+
+        float rr = exp(-pow((dr - (base_r + ca_r)) / width, 2.0));
+        float rg = exp(-pow((dr - base_r) / width, 2.0));
+        float rb = exp(-pow((dr - (base_r - ca_r)) / width, 2.0));
+
+        float2 dir_l = (length(l) > 1e-4) ? normalize(l) : float2(1.0, 0.0);
+        float2 dir_p = (dr > 1e-4) ? (p - ring_center) / dr : float2(1.0, 0.0);
+        float arc = 0.45 + 0.55 * saturate(dot(dir_p, -dir_l) * 0.65 + 0.35);
+
+        float3 ring_rgb = float3(rr, rg, rb) * lerp(float3(1.0, 1.0, 1.0), main_c, 0.35) * arc * 0.28;
+        flare += ring_rgb * ring_str;
+    }
+
+    flare = max(flare * intensity * atten, 0.0);
+
+    if (soft_clip > 1e-4) {
+        flare = flare / (1.0 + flare * soft_clip);
+    }
+
+    float out_a = (bg_mode > 0.5) ? 1.0 : saturate(max(flare.r, max(flare.g, flare.b)));
+    return float4(flare, out_a);
+}
+]]
+
+obj.setanchor("pos_x,pos_y", 1, "small")
+
+local maxw, maxh = obj.getinfo("image_max")
+local raw_w = (size_mode == 1) and custom_w or obj.screen_w
+local raw_h = (size_mode == 1) and custom_h or obj.screen_h
+local w = math.max(1, math.min(math.floor(raw_w), maxw))
+local h = math.max(1, math.min(math.floor(raw_h), maxh))
+
+local function unpack_rgb(color)
+    local r = math.floor(color / 65536) % 256 / 255
+    local g = math.floor(color / 256) % 256 / 255
+    local b = color % 256 / 255
+    return r, g, b
+end
+
+local p_glow = glow_str / 100
+local p_ray = ray_str / 100
+local p_ray_cnt = math.floor(ray_count + 0.5)
+local p_ray_rot = math.rad(ray_rot)
+local p_streak = streak_str / 100
+local p_streak_len = streak_len / 100
+local p_streak_ang = math.rad(streak_ang)
+local p_ghost = ghost_str / 100
+local p_ghost_num = math.floor(ghost_num + 0.5)
+local p_ghost_size = ghost_size / 100
+local p_aperture = aperture
+local p_ring = ring_str / 100
+local main_r, main_g, main_b = unpack_rgb(main_col)
+local streak_r, streak_g, streak_b = unpack_rgb(streak_col)
+
+if preset == 1 then
+    main_r, main_g, main_b = unpack_rgb(0xd8ecff)
+    streak_r, streak_g, streak_b = unpack_rgb(0x3ca0ff)
+    p_glow = 0.85
+    p_ray = 0.25
+    p_ray_cnt = 4
+    p_streak = 1.35
+    p_streak_len = 1.65
+    p_streak_ang = 0.0
+    p_ghost = 0.70
+    p_ghost_num = 7
+    p_ghost_size = 0.90
+    p_aperture = 0
+    p_ring = 0.35
+elseif preset == 2 then
+    main_r, main_g, main_b = unpack_rgb(0xffdfa8)
+    streak_r, streak_g, streak_b = unpack_rgb(0xffc978)
+    p_glow = 1.25
+    p_ray = 1.10
+    p_ray_cnt = 8
+    p_streak = 0.20
+    p_streak_len = 0.80
+    p_ghost = 1.05
+    p_ghost_num = 10
+    p_ghost_size = 1.15
+    p_aperture = 6
+    p_ring = 0.85
+elseif preset == 3 then
+    main_r, main_g, main_b = unpack_rgb(0x88f4ff)
+    streak_r, streak_g, streak_b = unpack_rgb(0xff48c4)
+    p_glow = 0.95
+    p_ray = 1.30
+    p_ray_cnt = 6
+    p_streak = 1.25
+    p_streak_len = 1.50
+    p_ghost = 1.10
+    p_ghost_num = 12
+    p_ghost_size = 0.85
+    p_aperture = 8
+    p_ring = 0.95
+elseif preset == 4 then
+    main_r, main_g, main_b = unpack_rgb(0xffeef8)
+    streak_r, streak_g, streak_b = unpack_rgb(0xc8dcff)
+    p_glow = 1.35
+    p_ray = 0.15
+    p_ray_cnt = 6
+    p_streak = 0.35
+    p_streak_len = 1.10
+    p_ghost = 0.65
+    p_ghost_num = 6
+    p_ghost_size = 1.45
+    p_aperture = 0
+    p_ring = 0.60
+end
+
+local light_uv_x = 0.5 + pos_x / w
+local light_uv_y = 0.5 + pos_y / h
+local shimmer_phase = (pos_x * 0.013 + pos_y * 0.017)
+
+local constants = {
+    w, h, light_uv_x, light_uv_y,
+    intensity / 100, scale / 100, ca / 100, bg_mode,
+    p_glow, p_ray, p_ray_cnt, p_ray_rot,
+    p_streak, p_streak_len, p_streak_ang, p_ghost,
+    p_ghost_num, p_ghost_size, p_aperture, seed,
+    p_ring, soft_clip / 100, shimmer_phase, edge_fade / 100,
+    main_r, main_g, main_b, 0.0,
+    streak_r, streak_g, streak_b, 0.0,
+}
+
+obj.setoption("drawtarget", "tempbuffer", w, h)
+obj.clearbuffer("tempbuffer")
+obj.pixelshader("ps_lf_obj_Su", "tempbuffer", nil, constants, "copy", "clamp")
+obj.copybuffer("object", "tempbuffer")
+obj.setoption("drawtarget", "framebuffer")
