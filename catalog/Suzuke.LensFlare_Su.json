@@ -81,11 +81,11 @@
       "file": [
         {
           "path": "{scriptsDir}/LensFlare_Su/LensFlare_Su.anm2",
-          "XXH3_128": "47dac77b297b074d96f4b7112d95a195"
+          "XXH3_128": "89c26845c9222a39b0c90ab6acfd377b"
         },
         {
           "path": "{scriptsDir}/LensFlare_Su/LensFlareObj_Su.obj2",
-          "XXH3_128": "c6a064d5825052e9ed2e1453a9ee1d63"
+          "XXH3_128": "815a7fff764077cb6c48cefbcadaac96"
         }
       ]
     }

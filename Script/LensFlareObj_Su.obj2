@@ -158,8 +158,17 @@ float4 ps_lf_obj_Su(float4 pos : SV_Position) : SV_Target {
     float d = length(dp);
     float sc = max(scale, 0.05);
 
-    float light_dist = length(l) / max(aspect, 1.0);
-    float atten = 1.0 / (1.0 + light_dist * light_dist * edge_fade * 2.2);
+    // 画面中心=0.0、上下左右いずれかの画面端=1.0、画面外>1.0
+    float2 norm_l = abs(float2(light_x, light_y) - 0.5) * 2.0;
+    float edge_d = max(norm_l.x, norm_l.y);
+    float fade_start = lerp(0.95, 0.35, edge_fade);
+    float fade_end = lerp(2.8, 1.02, edge_fade);
+    float fade_curve = 1.0 - smoothstep(fade_start, fade_end, edge_d);
+    float atten = lerp(1.0, fade_curve, smoothstep(0.0, 0.15, edge_fade));
+
+    if (atten <= 1e-4) {
+        return float4(0.0, 0.0, 0.0, (bg_mode > 0.5) ? 1.0 : 0.0);
+    }
 
     float3 main_c = float3(main_r, main_g, main_b);
     float3 streak_c = float3(streak_r, streak_g, streak_b);
@@ -266,7 +275,7 @@ float4 ps_lf_obj_Su(float4 pos : SV_Position) : SV_Target {
 
     // 6. 手続き的レンズ汚れ（Phase 2）
     if (dirt_str > 1e-4) {
-        float light_wash = exp(-d * 1.6 / sc) * 0.55 * intensity;
+        float light_wash = exp(-d * 1.6 / sc) * 0.55 * intensity * atten;
         float flare_energy = dot(flare, LUMA) * 1.4 + light_wash;
         if (flare_energy > 1e-3) {
             float dirt = eval_lens_dirt(p, dirt_scale, seed);
