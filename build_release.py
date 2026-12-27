@@ -18,8 +18,8 @@ ROOT = Path(__file__).resolve().parent
 DIST = ROOT / "dist"
 PACKAGE = "LensFlare_Su"
 SCRIPTS = [
-    "レンズフレア_Su.anm2",
-    "レンズフレア単体_Su.obj2",
+    "LensFlare_Su.anm2",
+    "LensFlareObj_Su.obj2",
 ]
 REPO_URL = "https://github.com/Suzukeh/LensFlare_Su"
 

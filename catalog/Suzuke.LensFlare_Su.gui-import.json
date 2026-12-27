@@ -56,23 +56,23 @@
         },
         {
           "action": "copy",
-          "from": "{tmp}/Script/レンズフレア_Su.anm2",
+          "from": "{tmp}/Script/LensFlare_Su.anm2",
           "to": "{scriptsDir}/LensFlare_Su"
         },
         {
           "action": "copy",
-          "from": "{tmp}/Script/レンズフレア単体_Su.obj2",
+          "from": "{tmp}/Script/LensFlareObj_Su.obj2",
           "to": "{scriptsDir}/LensFlare_Su"
         }
       ],
       "uninstall": [
         {
           "action": "delete",
-          "path": "{scriptsDir}/LensFlare_Su/レンズフレア_Su.anm2"
+          "path": "{scriptsDir}/LensFlare_Su/LensFlare_Su.anm2"
         },
         {
           "action": "delete",
-          "path": "{scriptsDir}/LensFlare_Su/レンズフレア単体_Su.obj2"
+          "path": "{scriptsDir}/LensFlare_Su/LensFlareObj_Su.obj2"
         }
       ]
     },
@@ -82,12 +82,12 @@
         "release_date": "2026-12-26",
         "file": [
           {
-            "path": "{scriptsDir}/LensFlare_Su/レンズフレア_Su.anm2",
-            "XXH3_128": "031553bffe1e3edf26c7dc0af144b00e"
+            "path": "{scriptsDir}/LensFlare_Su/LensFlare_Su.anm2",
+            "XXH3_128": "47dac77b297b074d96f4b7112d95a195"
           },
           {
-            "path": "{scriptsDir}/LensFlare_Su/レンズフレア単体_Su.obj2",
-            "XXH3_128": "46bebefd09c8d40f5d0caf06d074b2d0"
+            "path": "{scriptsDir}/LensFlare_Su/LensFlareObj_Su.obj2",
+            "XXH3_128": "c6a064d5825052e9ed2e1453a9ee1d63"
           }
         ]
       }
