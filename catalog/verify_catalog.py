@@ -8,6 +8,7 @@ import zipfile
 from pathlib import Path
 
 import xxhash
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 CAT_DIR = ROOT / "catalog"
@@ -35,12 +36,15 @@ def main() -> None:
     assert zip_path.is_file(), f"Release zip not found: {zip_path}"
     assert re.match(src["github"]["pattern"], zip_path.name), "zip name does not match github.pattern"
 
-    # 画像存在チェック
+    # 画像存在＆推奨解像度チェック（サムネイル 206x206、説明画像 1280x720）
     for img_group in entry["images"]:
-        for rel in [img_group["thumbnail"], *img_group.get("infoImg", [])]:
-            fname = Path(rel).name
-            fpath = IMG_DIR / fname
-            assert fpath.is_file() and fpath.stat().st_size > 0, f"Missing catalog image: {fpath}"
+        thumb_path = IMG_DIR / Path(img_group["thumbnail"]).name
+        assert thumb_path.is_file() and thumb_path.stat().st_size > 0, f"Missing thumbnail: {thumb_path}"
+        assert Image.open(thumb_path).size == (206, 206), f"Thumbnail size must be 206x206, got {Image.open(thumb_path).size}"
+        for rel in img_group.get("infoImg", []):
+            fpath = IMG_DIR / Path(rel).name
+            assert fpath.is_file() and fpath.stat().st_size > 0, f"Missing infoImg: {fpath}"
+            assert Image.open(fpath).size == (1280, 720), f"infoImg size must be 1280x720, got {Image.open(fpath).size}"
 
     # XXH3_128 を配布 ZIP 内の実バイトおよび Script/ 配下と照合
     ver_entries = [v for v in entry["version"] if v["version"] == version]
